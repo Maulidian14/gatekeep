@@ -25,7 +25,7 @@ approval — the claim "fully unattended" in the README matches the trace.
 |--------|-----|
 | `agent.py` | Fixed-step loop; kill switch checked before every step; merges policy + planner risk; never merges/approves/pushes. |
 | `planner.py` | `MockPlanner` (deterministic, offline) and `LLMPlanner` (OpenAI-compatible `/chat/completions`, JSON plan). LLM failure → mock fallback, recorded in trace. |
-| `policy.py` | Risk classification by file path; 12 injection regexes; allow/deny action gate (fail-safe: unknown → denied). |
+| `policy.py` | Risk classification by file path; 33 injection regexes + `analyze_text()` (zero-width, hidden HTML/CSS, base64 decode, quoted-example + negation discount); allow/deny action gate (fail-safe: unknown → denied). |
 | `github_client.py` | GitHub REST: read PR/diff/comments/CI, post comment, add labels. Retries 2× on 5xx/timeout; 4xx raises. Minimal token scope (read + comment). |
 | `tools.py` | `run_tests` (pytest subprocess, timeout, kill-switch polling) and `build_review_comment` (structured markdown). |
 | `tracer.py` | JSONL trace writer, one line per event, thread-safe. |

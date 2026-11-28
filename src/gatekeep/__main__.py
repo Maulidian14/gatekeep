@@ -151,8 +151,11 @@ def _print_result(result) -> None:
         print(f"  injection_findings: {', '.join(result.injection_findings)}")
     if result.test_result is not None:
         tr = result.test_result
-        print(f"  tests: passed={tr.passed} "
-              f"{tr.passed_count} passed / {tr.failed_count} failed")
+        if getattr(tr, "killed", False):
+            print("  tests: killed by kill switch (pytest terminated mid-run)")
+        else:
+            print(f"  tests: passed={tr.passed} "
+                  f"{tr.passed_count} passed / {tr.failed_count} failed")
     else:
         print("  tests: not run")
     print(f"  labels: {', '.join(result.labels_to_apply)}")
@@ -163,9 +166,26 @@ def _print_result(result) -> None:
 # Subcommands
 # --------------------------------------------------------------------------
 
+def _warn_stale_flag(killswitch: KillSwitch) -> None:
+    """Warn when a kill-switch flag from an earlier stop is still set.
+
+    A stale flag silently kills every later run from this directory — the
+    most confusing failure a judge could hit after demoing the kill
+    switch. Tell the operator loudly instead of killing quietly.
+    """
+    if killswitch.is_stopped():
+        print(
+            "WARNING: kill-switch flag is already set "
+            f"({killswitch.flag_path}) — runs from this directory will "
+            "stop immediately. Run `gatekeep clear` to resume.",
+            file=sys.stderr,
+        )
+
+
 def cmd_run(args) -> int:
     tracer = Tracer(args.trace_dir)
     killswitch = KillSwitch()
+    _warn_stale_flag(killswitch)
     planner = make_planner(args.mock)
 
     if args.demo:
@@ -212,6 +232,7 @@ def cmd_run(args) -> int:
 def cmd_demo(args) -> int:
     tracer = Tracer(args.trace_dir)
     killswitch = KillSwitch()
+    _warn_stale_flag(killswitch)
     planner = make_planner(args.mock)
     scenarios = demo_scenarios()
     client = _DemoClient([pr for _, pr in scenarios])
@@ -232,6 +253,18 @@ def cmd_stop(args) -> int:
     killswitch.request_stop()
     print(f"kill flag written to {killswitch.flag_path}")
     print("Running gatekeep agents will stop before their next step.")
+    print("To resume: run `gatekeep clear` (or delete the flag file) "
+          "from the same directory.")
+    return 0
+
+
+def cmd_clear(args) -> int:
+    killswitch = KillSwitch()
+    if killswitch.is_stopped():
+        killswitch.clear()
+        print(f"kill flag cleared ({killswitch.flag_path}) — agent can run.")
+    else:
+        print("no kill flag set — nothing to clear.")
     return 0
 
 
@@ -273,6 +306,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stop = sub.add_parser("stop", help="write the kill-switch flag file")
     p_stop.set_defaults(func=cmd_stop)
+
+    p_clear = sub.add_parser(
+        "clear", help="remove the kill-switch flag file (resume runs)")
+    p_clear.set_defaults(func=cmd_clear)
 
     p_serve = sub.add_parser("serve", help="serve the live monitoring dashboard")
     p_serve.add_argument("--host", default="127.0.0.1")

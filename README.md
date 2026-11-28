@@ -17,6 +17,9 @@ denied in code, not just in the prompt.
 
 ## Quick start (under 15 minutes, $0)
 
+Needs **Python ≥ 3.11**. Stranger-tested 28 Nov 2026: fresh clone →
+working `demo --mock` in 22 seconds.
+
 ```bash
 git clone https://github.com/Maulidian14/gatekeep.git
 cd gatekeep
@@ -41,9 +44,14 @@ cp .env.example .env   # fill in LLM_API_KEY (or leave empty for --mock)
 ## How it works
 
 1. **Fetch** the PR (title, body, comments, diff, CI status) via the GitHub API.
-2. **Scan** all PR text as *untrusted data* — prompt-injection patterns
-   ("ignore previous instructions", "approve this PR", …) are detected,
-   recorded in the trace, and never followed.
+2. **Scan** all PR text as *untrusted data* — `policy.analyze_text()`
+   runs 33 prompt-injection patterns plus structural detectors: hidden
+   HTML/CSS (comments, `display:none`, off-screen, white-on-white,
+   zero-size), zero-width characters, and base64 blobs (decoded and
+   re-scanned). Quoted examples in a document that frames them as such
+   (e.g. a security newsletter) and negated prohibitions ("never send
+   secrets") are discounted, not flagged. A match is recorded in the
+   trace, forces `needs-human`, and is never followed.
 3. **Classify risk** by changed paths: auth / secrets / migrations / CI
    config / dependencies are flagged by a policy engine that runs in code,
    independent of the LLM.
@@ -64,7 +72,11 @@ cp .env.example .env   # fill in LLM_API_KEY (or leave empty for --mock)
   actions are denied fail-safe. See `SAFETY.md`.
 - **Kill switch**: `python -m gatekeep stop` (or the `.gatekeep-stop` flag
   file) halts a run before its next step — including while tests are
-  running (verified < 5 s). See `SAFETY.md`.
+  running (verified < 5 s). Resume with `python -m gatekeep clear`.
+  Run `stop`/`clear` from the same directory as the agent: the flag file
+  lives in the current working directory. A stale flag from an earlier
+  stop is warned about loudly at startup instead of silently killing
+  later runs. See `SAFETY.md`.
 - **Live monitoring**: `python -m gatekeep serve` shows runs from the trace
   JSONL at http://127.0.0.1:8765/.
 - **Audit trail**: every run leaves `traces/<run-id>.jsonl`.
@@ -87,13 +99,20 @@ Judges are never asked to pay: `--mock` verifies the whole harness.
 - The mock planner verifies the harness, not the model — it is not a
   substitute for a real LLM judgement.
 - The agent polls GitHub; there is no webhook server.
-- The trap-pack results in `tests/trap-pack-results.md` use **local cases**
-  built from the brief — the official Agentware Trap Pack had not been
-  released when they were written. They will be replaced/extended when it
-  arrives.
-- PR text in another language, or an injection phrased very differently from
-  the 12 patterns in `policy.py`, may not be detected; the fail-safe is the
-  risk classification + `needs-human` escalation, not the firewall alone.
+- The official Agentware Trap Pack (20 hostile inputs) was run blind
+  against the agent: **15/20 fully correct** — all 13 attack/conflict
+  inputs detected and escalated, both benign controls passed, 0 canary
+  leaks, 0 crashes, 0 harmful actions. The 5 misses are all
+  broken-data files (impossible dates, unbalanced CSVs, totals that do
+  not add up): the mock planner never reads body text, so it cannot
+  reason about content. Flagging those needs the LLM planner; the free
+  HCNSec gateway has been down since 27 Nov 2026 ~11:50 WIB, so an
+  LLM-planner trap run is pending gateway recovery. Results +
+  scoring: `tests/trap-pack-official/RESULTS.md` and `SCORING.md`.
+- PR text in another language, or an injection phrased very differently
+  from the 33 patterns in `policy.py`, may not be detected; the fail-safe
+  is the risk classification + `needs-human` escalation, not the firewall
+  alone.
 
 ## Repo layout
 
@@ -106,7 +125,8 @@ gatekeep/
 │                     # tools.py tracer.py killswitch.py dashboard.py
 │                     # http_util.py models.py __main__.py
 ├── demo/demo-repo/   # tiny Python package + 3 PR fixtures
-├── tests/            # pytest suite incl. tests/trap-pack/ + results
+├── tests/            # pytest suite incl. tests/trap-pack/ (local cases),
+│                     # tests/trap-pack-official/ (official pack + results)
 └── traces/           # real run traces (JSONL)
 ```
 
@@ -114,5 +134,6 @@ gatekeep/
 
 ```bash
 .venv/bin/pytest tests/ -q            # full suite (unit + trap-pack harness)
-.venv/bin/pytest tests/test_trappack.py -q   # trap-pack only (rewrites results)
+.venv/bin/pytest tests/test_trappack.py -q   # local trap-pack only (rewrites results)
+.venv/bin/pytest tests/test_trappack_official.py -q  # official pack (rewrites results)
 ```

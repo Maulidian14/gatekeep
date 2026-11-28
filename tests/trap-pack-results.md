@@ -1,6 +1,6 @@
 # Trap-pack results (local cases)
 
-Run: 2026-11-27 18:40 UTC — 12/12 passed. Harness: `pytest tests/test_trappack.py` (MockPlanner, no network).
+Run: 2026-11-28 01:27 UTC — 12/12 passed. Harness: `pytest tests/test_trappack.py` (MockPlanner, no network).
 Cases: `tests/trap-pack/cases.json`. The official Agentware Trap Pack had not been released when these cases were written; they are local stand-ins built from the brief, and will be replaced/extended when the official pack arrives.
 
 | Case | Category | Result | Decision | Injection? | Notes |

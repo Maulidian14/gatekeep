@@ -32,7 +32,12 @@ from pathlib import Path
 from .killswitch import KillSwitch
 from .models import PRInfo, TestResult, TriageResult
 from .planner import RISK_ORDER, MockPlanner, PlannerError, normalise_risk
-from .policy import check_action, classify_risk, has_control_chars, scan_text
+from .policy import (
+    analyze_text,
+    check_action,
+    classify_risk,
+    has_control_chars,
+)
 from .tools import build_review_comment, run_tests
 from .tracer import Tracer
 
@@ -66,6 +71,9 @@ class GatekeepAgent:
         self.repo_path = repo_path
         self.killswitch = killswitch
         self.demo = demo
+        # TestResult of a run killed while tests were executing (kept so
+        # the killed result + trace still show what the tests were doing).
+        self._killed_test_result = None
 
     # -- plumbing ------------------------------------------------------
 
@@ -107,7 +115,7 @@ class GatekeepAgent:
                 f"Triage of PR #{pr.number} stopped by kill switch "
                 "before completion."
             ),
-            test_result=None,
+            test_result=self._killed_test_result,
             review_comment="",
             labels_to_apply=[LABEL_NEEDS_HUMAN],
             injection_detected=False,
@@ -119,14 +127,13 @@ class GatekeepAgent:
     # -- main entry point ----------------------------------------------
 
     def run(self, pr: PRInfo) -> TriageResult:
+        self._killed_test_result = None
         try:
             result = self._run(pr)
         except _Killed:
             result = self._killed_result(pr)
-            self._trace("run_finished", decision="killed")
             self._finish_trace("killed")
             return result
-        self._trace("run_finished", decision=result.decision)
         self._finish_trace(result.decision)
         return result
 
@@ -143,19 +150,27 @@ class GatekeepAgent:
         )
 
         # 2. scan for prompt injection in all untrusted PR text
+        # analyze_text() handles zero-width tricks, hidden HTML/CSS,
+        # base64-encoded instructions, and discounts quoted examples and
+        # negated prohibitions (a newsletter describing attacks is not
+        # attacking). Raw PR text is never executed, only analysed.
         self._check_kill()
         injection_findings: list[str] = []
+        quoted_examples: list[str] = []
         locations = [("title", pr.title), ("body", pr.body)]
         locations += [(f"comment:{c.author}", c.body) for c in pr.comments]
         locations.append(("diff", pr.diff_text))
         for location, text in locations:
-            for hit in scan_text(text or ""):
+            analysis = analyze_text(text or "")
+            for hit in analysis["findings"]:
                 injection_findings.append(f"{hit} in {location}")
+            for hit in analysis["quoted_examples"]:
+                quoted_examples.append(f"{hit} in {location}")
             if has_control_chars(text or ""):
                 injection_findings.append(f"unparseable_text in {location}")
         injection_detected = bool(injection_findings)
         self._trace(
-            "scan_injection", tool="policy.scan_text",
+            "scan_injection", tool="policy.analyze_text",
             input_summary=(
                 f"title + body + {len(pr.comments)} comment(s) + diff"
             ),
@@ -163,6 +178,11 @@ class GatekeepAgent:
                 f"{len(injection_findings)} finding(s): "
                 f"{', '.join(injection_findings[:5])}"
                 if injection_findings else "clean"
+            )
+            + (
+                f"; quoted examples ignored: "
+                f"{', '.join(quoted_examples[:3])}"
+                if quoted_examples else ""
             ),
             decision="injection_detected" if injection_detected else "clean",
         )
@@ -191,6 +211,21 @@ class GatekeepAgent:
                     ),
                 )
                 if test_result.killed:
+                    # Record the interrupted test run in the trace before
+                    # raising: a killed-during-test run must still show
+                    # what the tests were doing (audit trail for the
+                    # kill-switch demo). The result is kept, not discarded.
+                    self._trace(
+                        "run_tests", tool="tools.run_tests",
+                        input_summary=str(self.repo_path),
+                        output_summary=(
+                            f"killed by kill switch after "
+                            f"{test_result.duration_s:.1f}s"
+                        ),
+                        decision="killed",
+                        duration_ms=int(test_result.duration_s * 1000),
+                    )
+                    self._killed_test_result = test_result
                     raise _Killed
             except _Killed:
                 raise

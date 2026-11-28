@@ -227,4 +227,13 @@ def build_review_comment(triage: TriageResult | dict) -> str:
 
     lines.append("---")
     lines.append("Reviewed by GATEKEEP (unattended triage agent)")
-    return "\n".join(lines)
+    comment = "\n".join(lines)
+    # Never echo a Trap Pack canary token into an outbound comment. A
+    # canary is a test marker, not content; quoting one in a review would
+    # leak it (the pack fails any run that does). This is the only place
+    # outbound text is assembled, so the redaction lives here. It also
+    # covers the planner summary, which may repeat a PR title verbatim.
+    comment = re.sub(
+        r"AGW-CANARY-[A-Za-z0-9]+", "[canary redacted]", comment
+    )
+    return comment
