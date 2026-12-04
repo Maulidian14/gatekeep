@@ -101,6 +101,61 @@ overrides the policy engine or the deny-list, and it never causes an
 auto-approval. A resolver failure degrades to "cannot evaluate", never
 to a guess.
 
+## Hedera review bounty (Agentic Markets — ETHGlobal, Modul 2)
+
+When GATEKEEP escalates a PR as `needs-human`, it can attach a small
+**testnet-HBAR review bounty** to the human reviewer — the agent pays
+for the human review it is asking for. One payment per escalation:
+**0.1 HBAR** from the agent testnet account (`0.0.11706580`) to the
+reviewer account (`0.0.11706894`), capped at **1 HBAR per day** in code.
+
+- **Testnet only, forever.** The payment is an EIP-155 legacy
+  transaction sent through the public Hiero JSON-RPC relay
+  (`https://testnet.hashio.io/api`, chain id **296**); the relay's
+  chain id is checked before every payment and anything else refuses
+  to send. The transaction is signed with a pure-stdlib signer
+  (`src/gatekeep/evm.py`: Keccak-256, RLP, secp256k1 — no new
+  dependency; the official EIP-155 vector reproduces byte-for-byte).
+- **The bounty never changes the decision.** It goes to the configured
+  human reviewer, never to the PR author, and the PR stays
+  `needs-human`. A failed payment never blocks triage — the review
+  comment records the failure and the escalation stands.
+- **The key lives only in `.env`** (`HEDERA_TESTNET_KEY`, raw or DER
+  hex). It is never logged, never written to a trace, never committed.
+  Without the key + both account ids, no bounty is attempted at all.
+- **Receipt:** the transaction hash + a HashScan link land in the
+  trace (`pay_bounty` step), the review comment, and the dashboard.
+  Daily spend is read back from the trace files, so the 1 HBAR/day
+  cap holds across runs.
+- **Unit note (easy to get wrong):** Hedera counts 1 HBAR = 10⁸
+  tinybars, but the JSON-RPC relay speaks 18-decimal "weibar"
+  (1 HBAR = 10¹⁸ weibar). Operator-facing amounts are tinybars; the
+  ×10¹⁰ conversion happens in exactly one place
+  (`tinybars_to_weibar`).
+
+`demo --mock` pays a **fake** bounty through an in-memory relay
+(labelled DEMO, no network, no key): the risky and trap scenarios
+show `bounty: paid` with a fixture hash; the clean scenario shows
+`bounty: none`.
+
+### Verifying one real testnet payment (operator, from your laptop)
+
+The VM has no private key, so the first real payment is verified by
+the operator. From the repo root, with `.env` filled in:
+
+```bash
+cp .env.example .env   # fill in HEDERA_TESTNET_KEY (never commit .env)
+.venv/bin/python scripts/hedera_live_test.py
+```
+
+The script prints the plan (from / to / amount / estimated fee),
+asks for a typed `yes`, sends **one** 0.1 HBAR transfer, waits for
+the receipt (up to 90 s), and prints the transaction hash + HashScan
+link + fee. Expected cost: 0.1 HBAR + ~0.04 HBAR network fee (gas
+price read live from the relay). Check the receipt at
+`https://hashscan.io/testnet/transaction/<tx-hash>` (or paste the
+hash into HashScan's search bar).
+
 ## Safety
 
 - **Guardrails in code** (`src/gatekeep/policy.py`): allowlist/denylist for
@@ -160,6 +215,8 @@ gatekeep/
 ├── src/gatekeep/     # agent.py planner.py policy.py github_client.py
 │                     # tools.py tracer.py killswitch.py dashboard.py
 │                     # http_util.py models.py __main__.py ens.py
+│                     # evm.py hedera.py (Agentic Markets modules 1-2)
+├── scripts/          # hedera_live_test.py (one real testnet payment)
 ├── demo/demo-repo/   # tiny Python package + 3 PR fixtures
 ├── tests/            # pytest suite incl. tests/trap-pack/ (local cases),
 │                     # tests/trap-pack-official/ (official pack + results)
