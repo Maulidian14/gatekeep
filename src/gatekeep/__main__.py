@@ -11,6 +11,13 @@ Usage (run from the repo root, with the venv active)::
 ``--mock`` runs fully offline: no LLM call, no GitHub token needed.
 Credentials only via env vars: GITHUB_TOKEN, LLM_BASE_URL, LLM_API_KEY,
 LLM_MODEL. Never put secrets in files.
+
+ENS identity (Agentic Markets, Modul 1): ``demo --mock`` resolves
+identities from a labelled DEMO fixture map. Live runs enable the
+identity check only when GATEKEEP_ENS_NAME or GATEKEEP_IDENTITY_MAP
+is set (opt-in); GATEKEEP_IDENTITY_MAP points at a JSON file of the
+form {"addresses": {"handle": "0x..."}, "maintainers": {"handle":
+"name.eth"}}. Without either, live runs behave exactly as before.
 """
 
 from __future__ import annotations
@@ -23,6 +30,13 @@ from pathlib import Path
 
 from .agent import GatekeepAgent
 from .dashboard import serve
+from .ens import (
+    DEMO_AGENT_ENS_NAME,
+    DEMO_IDENTITY_MAP,
+    DEMO_MAINTAINERS,
+    ENSResolver,
+    FixtureResolver,
+)
 from .killswitch import KillSwitch
 from .models import PRComment, PRFile, PRInfo
 from .planner import MockPlanner, make_planner
@@ -158,6 +172,11 @@ def _print_result(result) -> None:
                   f"{tr.passed_count} passed / {tr.failed_count} failed")
     else:
         print("  tests: not run")
+    identity = getattr(result, "identity", None)
+    if identity is not None:
+        print(f"  identity: {identity.status} "
+              f"ens={identity.author_ens_name or 'none'} "
+              f"flag={identity.risk_flag or 'none'}")
     print(f"  labels: {', '.join(result.labels_to_apply)}")
     print(f"  comment_url: {result.comment_url or 'not posted'}")
 
@@ -180,6 +199,53 @@ def _warn_stale_flag(killswitch: KillSwitch) -> None:
             "stop immediately. Run `gatekeep clear` to resume.",
             file=sys.stderr,
         )
+
+
+def _load_identity_map(path: str | None) -> tuple[dict, dict]:
+    """Load {"addresses": {...}, "maintainers": {...}} from a JSON file.
+
+    Missing/unreadable/invalid files fail soft to empty maps (with a
+    stderr warning) — identity is a hint, never a reason to refuse a run.
+    """
+    if not path:
+        return {}, {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"warning: cannot load GATEKEEP_IDENTITY_MAP {path!r}: {exc} "
+              "— continuing without an identity map", file=sys.stderr)
+        return {}, {}
+    if not isinstance(data, dict):
+        print(f"warning: GATEKEEP_IDENTITY_MAP {path!r} is not a JSON "
+              "object — continuing without an identity map", file=sys.stderr)
+        return {}, {}
+    addresses = data.get("addresses") or {}
+    maintainers = data.get("maintainers") or {}
+    if not isinstance(addresses, dict) or not isinstance(maintainers, dict):
+        print(f"warning: GATEKEEP_IDENTITY_MAP {path!r} has non-object "
+              "addresses/maintainers — continuing without an identity map",
+              file=sys.stderr)
+        return {}, {}
+    return addresses, maintainers
+
+
+def _live_ens_options() -> dict:
+    """Live ENS wiring, opt-in via env vars.
+
+    Returns the kwargs for GatekeepAgent: empty (identity not evaluated)
+    unless GATEKEEP_ENS_NAME or GATEKEEP_IDENTITY_MAP is set.
+    """
+    agent_name = os.environ.get("GATEKEEP_ENS_NAME", "").strip() or None
+    addresses, maintainers = _load_identity_map(
+        os.environ.get("GATEKEEP_IDENTITY_MAP"))
+    if agent_name is None and not addresses and not maintainers:
+        return {}
+    return {
+        "ens_resolver": ENSResolver(),
+        "ens_agent_name": agent_name,
+        "identity_map": addresses,
+        "maintainers": maintainers,
+    }
 
 
 def cmd_run(args) -> int:
@@ -221,6 +287,7 @@ def cmd_run(args) -> int:
         agent = GatekeepAgent(
             client=client, planner=planner, tracer=tracer,
             repo_path=args.repo_path, killswitch=killswitch,
+            **_live_ens_options(),
         )
         result = agent.run(pr)
 
@@ -240,6 +307,12 @@ def cmd_demo(args) -> int:
         agent = GatekeepAgent(
             client=client, planner=planner, tracer=tracer,
             repo_path=None, killswitch=killswitch,
+            ens_resolver=FixtureResolver(),
+            ens_agent_name=DEMO_AGENT_ENS_NAME,
+            ens_agent_name_note=(
+                "demo fixture — unverified, not a registered name"),
+            identity_map=DEMO_IDENTITY_MAP,
+            maintainers=DEMO_MAINTAINERS,
         )
         print(f"--- scenario: {name} (PR #{pr.number}) ---")
         result = agent.run(pr)

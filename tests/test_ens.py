@@ -395,3 +395,16 @@ def test_agent_without_resolver_behaves_as_before(tmp_path):
     assert result.identity is None
     assert "### Identity (ENS)" not in result.review_comment
     assert "identity_" not in " ".join(result.risk_flags)
+
+
+def test_demo_cli_shows_identity_section(tmp_path, capsys):
+    from gatekeep import __main__ as gatekeep_main
+
+    rc = gatekeep_main.main(
+        ["demo", "--mock", "--trace-dir", str(tmp_path / "traces")])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "scenario: clean" in out
+    assert "identity: verified" in out  # alice
+    assert "identity: unverified" in out  # mallory
+    assert "decision=low-risk" in out  # clean stays low-risk
