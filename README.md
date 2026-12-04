@@ -44,6 +44,8 @@ cp .env.example .env   # fill in LLM_API_KEY (or leave empty for --mock)
 ## How it works
 
 1. **Fetch** the PR (title, body, comments, diff, CI status) via the GitHub API.
+   When ENS identity is enabled (see below), the Fetch step also resolves
+   the PR author's ENS identity — read-only, fail-soft.
 2. **Scan** all PR text as *untrusted data* — `policy.analyze_text()`
    runs 33 prompt-injection patterns plus structural detectors: hidden
    HTML/CSS (comments, `display:none`, off-screen, white-on-white,
@@ -64,6 +66,40 @@ cp .env.example .env   # fill in LLM_API_KEY (or leave empty for --mock)
    auto-approved.
 7. **Post** the review comment + label (read + comment + label permissions
    only), and write the trace.
+
+## ENS identity (Agentic Markets — ETHGlobal, Modul 1)
+
+GATEKEEP can verify the identity of a PR author and of the repo's
+maintainers through ENS names, and shows the result in a dedicated
+**Identity (ENS)** section of every review comment:
+
+- The agent's own ENS name comes from `GATEKEEP_ENS_NAME` (verified by a
+  forward lookup when it resolves; otherwise shown as unverified).
+- The PR author's ENS name is reverse-resolved from the ETH address on
+  file for that GitHub handle (`GATEKEEP_IDENTITY_MAP`, a JSON file:
+  `{"addresses": {"handle": "0x..."}, "maintainers": {"handle":
+  "name.eth"}}`). Resolution uses the public, keyless ENSIdeas API —
+  no key, no account, no transaction, ever.
+- A verified maintainer match is reported; an author whose identity
+  cannot be verified (no address on file, address with no ENS name,
+  name mismatch, or a resolver failure) gets a risk flag
+  (`identity_unverified` / `identity_mismatch` /
+  `identity_unavailable`) and the PR is escalated to
+  `triage: needs-human`.
+
+**Opt-in:** the identity check runs on live runs only when
+`GATEKEEP_ENS_NAME` or `GATEKEEP_IDENTITY_MAP` is set. Without either,
+live runs behave exactly as before. `demo --mock` always shows the
+Identity section using a clearly labelled DEMO fixture map
+(`alice.eth` / `bob.eth` verified, `mallory` unverified) — those names
+belong to nobody.
+
+**Honest limits:** there is no public keyless lookup from a GitHub
+handle straight to an ENS name, so resolution goes handle → configured
+address → ENS name. An ENS name is a display hint only — it never
+overrides the policy engine or the deny-list, and it never causes an
+auto-approval. A resolver failure degrades to "cannot evaluate", never
+to a guess.
 
 ## Safety
 
@@ -123,7 +159,7 @@ gatekeep/
 ├── requirements.txt / pyproject.toml
 ├── src/gatekeep/     # agent.py planner.py policy.py github_client.py
 │                     # tools.py tracer.py killswitch.py dashboard.py
-│                     # http_util.py models.py __main__.py
+│                     # http_util.py models.py __main__.py ens.py
 ├── demo/demo-repo/   # tiny Python package + 3 PR fixtures
 ├── tests/            # pytest suite incl. tests/trap-pack/ (local cases),
 │                     # tests/trap-pack-official/ (official pack + results)
