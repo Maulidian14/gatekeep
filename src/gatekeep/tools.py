@@ -173,6 +173,12 @@ def build_review_comment(triage: TriageResult | dict) -> str:
         lines.append("- _None_")
     lines.append("")
 
+    identity = _get(triage, "identity")
+    if identity is not None:
+        from .ens import format_identity_section
+        lines.append(format_identity_section(identity))
+        lines.append("")
+
     if injection_detected:
         lines.append("### ⚠️ Prompt-injection indicators detected")
         lines.append("")

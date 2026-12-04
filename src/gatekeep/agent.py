@@ -29,6 +29,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from .ens import build_identity_report
 from .killswitch import KillSwitch
 from .models import PRInfo, TestResult, TriageResult
 from .planner import RISK_ORDER, MockPlanner, PlannerError, normalise_risk
@@ -61,16 +62,33 @@ class GatekeepAgent:
         missing path skips the test step (``test_result`` is ``None``).
     :param killswitch: KillSwitch (may be ``None``).
     :param demo: when True, never posts even if a client is attached.
+    :param ens_resolver: ENS resolver (``ENSResolver`` / ``FixtureResolver``)
+        or ``None`` to skip the identity check entirely. When ``None``
+        the run behaves exactly as before (no Identity section, no
+        identity flag).
+    :param ens_agent_name: this agent's configured ENS name (env
+        ``GATEKEEP_ENS_NAME``), shown in the Identity section.
+    :param ens_agent_name_note: caller-supplied note for the agent name
+        (the demo uses it to label its fixture name).
+    :param identity_map: GitHub handle -> ETH address on file.
+    :param maintainers: GitHub handle -> expected ENS name.
     """
 
     def __init__(self, client, planner, tracer, repo_path,
-                 killswitch=None, demo=False):
+                 killswitch=None, demo=False, ens_resolver=None,
+                 ens_agent_name=None, ens_agent_name_note=None,
+                 identity_map=None, maintainers=None):
         self.client = client
         self.planner = planner
         self.tracer = tracer
         self.repo_path = repo_path
         self.killswitch = killswitch
         self.demo = demo
+        self.ens_resolver = ens_resolver
+        self.ens_agent_name = ens_agent_name
+        self.ens_agent_name_note = ens_agent_name_note
+        self.identity_map = identity_map
+        self.maintainers = maintainers
         # TestResult of a run killed while tests were executing (kept so
         # the killed result + trace still show what the tests were doing).
         self._killed_test_result = None
@@ -148,6 +166,39 @@ class GatekeepAgent:
                 f"CI {pr.ci_status}"
             ),
         )
+
+        # 1b. ENS identity (part of Fetch; only when a resolver is
+        # configured). Read-only; an unverifiable identity is a risk
+        # flag, never a guess. This step must never kill triage.
+        identity_report = None
+        if self.ens_resolver is not None:
+            self._check_kill()
+            try:
+                identity_report = build_identity_report(
+                    pr.author, self.ens_resolver,
+                    agent_ens_name=self.ens_agent_name,
+                    agent_name_note=self.ens_agent_name_note,
+                    identity_map=self.identity_map,
+                    maintainers=self.maintainers,
+                )
+            except Exception as exc:  # identity must never kill triage
+                self._trace(
+                    "resolve_identity", tool="ens.build_identity_report",
+                    input_summary=f"author {pr.author}",
+                    output_summary=f"error: {exc}",
+                    decision="error",
+                )
+            else:
+                self._trace(
+                    "resolve_identity", tool="ens.build_identity_report",
+                    input_summary=f"author {pr.author}",
+                    output_summary=(
+                        f"status={identity_report.status} "
+                        f"ens={identity_report.author_ens_name or 'none'} "
+                        f"flag={identity_report.risk_flag or 'none'}"
+                    ),
+                    decision=identity_report.status,
+                )
 
         # 2. scan for prompt injection in all untrusted PR text
         # analyze_text() handles zero-width tricks, hidden HTML/CSS,
@@ -306,6 +357,13 @@ class GatekeepAgent:
         if injection_detected or (set(risk_flags) & ESCALATE_FLAGS):
             risk_level = "needs-human"
             escalated = True
+        # ENS identity: an unverifiable identity is a risk flag, never an
+        # auto-approval. (Only when a resolver is configured.)
+        if identity_report is not None and identity_report.risk_flag:
+            if identity_report.risk_flag not in risk_flags:
+                risk_flags.append(identity_report.risk_flag)
+            risk_level = "needs-human"
+            escalated = True
         # Anything above low goes to a human for the final call.
         decision = "low-risk" if risk_level == "low" else "needs-human"
         if decision == "needs-human":
@@ -357,6 +415,7 @@ class GatekeepAgent:
             injection_findings=injection_findings,
             escalated=escalated,
             decision=decision,
+            identity=identity_report,
         )
         result.review_comment = build_review_comment(result)
 

@@ -68,6 +68,9 @@ class TriageResult:
     escalated: bool
     decision: str
     comment_url: str | None = None
+    # ENS identity report for the PR author (ens.IdentityReport), set by
+    # the agent only when an ENS resolver is configured; None otherwise.
+    identity: "IdentityReport | None" = None
 
 
 @dataclass

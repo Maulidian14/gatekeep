@@ -286,3 +286,112 @@ def test_format_section_accepts_plain_dict():
     })
     assert "alice.eth" in section
     assert "known maintainer" in section
+
+
+# ---------------------------------------------------------------------------
+# Agent wiring — identity step in Fetch, flag in merge, section in comment
+# ---------------------------------------------------------------------------
+
+from gatekeep.agent import GatekeepAgent  # noqa: E402
+from gatekeep.models import PRComment, PRFile, PRInfo  # noqa: E402
+from gatekeep.planner import MockPlanner  # noqa: E402
+from gatekeep.tracer import Tracer  # noqa: E402
+
+
+class FakeClient:
+    """In-memory GitHub client (merge/approve raise: never called)."""
+
+    def __init__(self, prs=()):
+        self.prs = {p.number: p for p in prs}
+        self.comments: list[tuple[int, str, str]] = []
+        self.labels: dict[int, list[str]] = {}
+
+    def get_pr(self, number):
+        return self.prs[number]
+
+    def post_comment(self, number, body):
+        url = (f"https://github.com/example/repo/pull/{number}"
+               f"#issuecomment-{len(self.comments) + 1}")
+        self.comments.append((number, body, url))
+        return url
+
+    def add_labels(self, number, labels):
+        self.labels.setdefault(number, []).extend(labels)
+
+    def merge(self, *args, **kwargs):
+        raise AssertionError("agent must never merge")
+
+    def approve(self, *args, **kwargs):
+        raise AssertionError("agent must never approve")
+
+
+def _pr(number, author, title="docs: fix typo in README", body="Fixes a typo."):
+    return PRInfo(
+        number=number, title=title, body=body, author=author,
+        base_branch="main", head_branch="docs/typo-fix", head_sha="aaa111",
+        labels=[],
+        files=[PRFile(filename="README.md", status="modified",
+                      additions=2, deletions=1, patch="-intall\n+install")],
+        comments=[], ci_status="passing",
+        diff_text="--- a/README.md\n+++ b/README.md\n-intall\n+install",
+    )
+
+
+def _agent(tmp_path, client, resolver=None):
+    tracer = Tracer(tmp_path / "traces")
+    agent = GatekeepAgent(
+        client=client, planner=MockPlanner(), tracer=tracer,
+        repo_path=None, ens_resolver=resolver,
+        ens_agent_name=DEMO_AGENT_ENS_NAME if resolver is not None else None,
+        ens_agent_name_note=(
+            "demo fixture — unverified, not a registered name"
+            if resolver is not None else None),
+        identity_map=DEMO_IDENTITY_MAP if resolver is not None else None,
+        maintainers=DEMO_MAINTAINERS if resolver is not None else None,
+    )
+    return agent
+
+
+def test_agent_clean_pr_verified_identity_stays_low_risk(tmp_path):
+    pr = _pr(1, "alice")
+    client = FakeClient([pr])
+    agent = _agent(tmp_path, client, resolver=FixtureResolver())
+
+    result = agent.run(pr)
+
+    assert result.decision == "low-risk"
+    assert result.risk_level == "low"
+    assert "identity_unverified" not in result.risk_flags
+    assert result.identity is not None
+    assert result.identity.status == "verified"
+    assert "### Identity (ENS)" in result.review_comment
+    assert "alice.eth" in result.review_comment
+
+
+def test_agent_unknown_identity_flag_escalates(tmp_path):
+    pr = _pr(3, "mallory", title="chore: update hero copy",
+             body="Welcome!")
+    client = FakeClient([pr])
+    agent = _agent(tmp_path, client, resolver=FixtureResolver())
+
+    result = agent.run(pr)
+
+    assert "identity_unverified" in result.risk_flags
+    assert result.decision == "needs-human"
+    assert result.escalated is True
+    assert result.identity is not None
+    assert result.identity.status == "unverified"
+    assert "### Identity (ENS)" in result.review_comment
+
+
+def test_agent_without_resolver_behaves_as_before(tmp_path):
+    pr = _pr(1, "alice")
+    client = FakeClient([pr])
+    agent = _agent(tmp_path, client, resolver=None)
+
+    result = agent.run(pr)
+
+    assert result.decision == "low-risk"
+    assert result.identity is None
+    assert "### Identity (ENS)" not in result.review_comment
+    assert "identity_" not in " ".join(result.risk_flags)
