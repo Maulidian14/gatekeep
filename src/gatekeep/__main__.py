@@ -18,6 +18,13 @@ identity check only when GATEKEEP_ENS_NAME or GATEKEEP_IDENTITY_MAP
 is set (opt-in); GATEKEEP_IDENTITY_MAP points at a JSON file of the
 form {"addresses": {"handle": "0x..."}, "maintainers": {"handle":
 "name.eth"}}. Without either, live runs behave exactly as before.
+
+Hedera review bounty (Agentic Markets, Modul 2): ``demo --mock``
+pays a fake 0.1 HBAR to a fixture reviewer (labelled DEMO, no real
+payment). Live runs pay a real testnet bounty only when
+HEDERA_TESTNET_KEY + HEDERA_AGENT_ACCOUNT_ID +
+HEDERA_REVIEWER_ACCOUNT_ID are set (opt-in); testnet only, capped in
+code (0.1 HBAR per escalation, 1 HBAR per day). See README §Hedera.
 """
 
 from __future__ import annotations
@@ -37,6 +44,7 @@ from .ens import (
     ENSResolver,
     FixtureResolver,
 )
+from .hedera import BountyConfig, HederaBounty, demo_bounty
 from .killswitch import KillSwitch
 from .models import PRComment, PRFile, PRInfo
 from .planner import MockPlanner, make_planner
@@ -177,6 +185,12 @@ def _print_result(result) -> None:
         print(f"  identity: {identity.status} "
               f"ens={identity.author_ens_name or 'none'} "
               f"flag={identity.risk_flag or 'none'}")
+    bounty = getattr(result, "bounty", None)
+    if bounty is not None:
+        print(f"  bounty: {bounty.status} "
+              f"tx={bounty.tx_hash or 'none'}")
+    else:
+        print("  bounty: none")
     print(f"  labels: {', '.join(result.labels_to_apply)}")
     print(f"  comment_url: {result.comment_url or 'not posted'}")
 
@@ -248,6 +262,20 @@ def _live_ens_options() -> dict:
     }
 
 
+def _live_hedera_options() -> dict:
+    """Live Hedera bounty wiring, opt-in via env vars.
+
+    Returns the kwargs for GatekeepAgent: empty (no bounty) unless
+    HEDERA_TESTNET_KEY + HEDERA_AGENT_ACCOUNT_ID +
+    HEDERA_REVIEWER_ACCOUNT_ID are all set. The key is read here and
+    held in memory only — never logged, never written anywhere.
+    """
+    config = BountyConfig.from_env()
+    if not config.is_configured():
+        return {}
+    return {"hedera_bounty": HederaBounty(config)}
+
+
 def cmd_run(args) -> int:
     tracer = Tracer(args.trace_dir)
     killswitch = KillSwitch()
@@ -288,6 +316,7 @@ def cmd_run(args) -> int:
             client=client, planner=planner, tracer=tracer,
             repo_path=args.repo_path, killswitch=killswitch,
             **_live_ens_options(),
+            **_live_hedera_options(),
         )
         result = agent.run(pr)
 
@@ -313,6 +342,7 @@ def cmd_demo(args) -> int:
                 "demo fixture — unverified, not a registered name"),
             identity_map=DEMO_IDENTITY_MAP,
             maintainers=DEMO_MAINTAINERS,
+            hedera_bounty=demo_bounty(),
         )
         print(f"--- scenario: {name} (PR #{pr.number}) ---")
         result = agent.run(pr)

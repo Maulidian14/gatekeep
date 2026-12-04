@@ -71,6 +71,10 @@ class TriageResult:
     # ENS identity report for the PR author (ens.IdentityReport), set by
     # the agent only when an ENS resolver is configured; None otherwise.
     identity: "IdentityReport | None" = None
+    # Hedera review-bounty outcome (hedera.BountyResult), set by the
+    # agent only when a bounty is configured AND the PR was escalated.
+    # None otherwise (low-risk PRs never get a bounty).
+    bounty: "BountyResult | None" = None
 
 
 @dataclass

@@ -179,6 +179,12 @@ def build_review_comment(triage: TriageResult | dict) -> str:
         lines.append(format_identity_section(identity))
         lines.append("")
 
+    bounty = _get(triage, "bounty")
+    if bounty is not None:
+        from .hedera import format_bounty_section
+        lines.append(format_bounty_section(bounty))
+        lines.append("")
+
     if injection_detected:
         lines.append("### ⚠️ Prompt-injection indicators detected")
         lines.append("")

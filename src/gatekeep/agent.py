@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 from .ens import build_identity_report
+from .hedera import spent_today_from_traces
 from .killswitch import KillSwitch
 from .models import PRInfo, TestResult, TriageResult
 from .planner import RISK_ORDER, MockPlanner, PlannerError, normalise_risk
@@ -72,12 +73,17 @@ class GatekeepAgent:
         (the demo uses it to label its fixture name).
     :param identity_map: GitHub handle -> ETH address on file.
     :param maintainers: GitHub handle -> expected ENS name.
+    :param hedera_bounty: HederaBounty (``hedera.HederaBounty``) or
+        ``None`` to skip the review bounty entirely. When set, an
+        escalated PR triggers one capped testnet-HBAR payment to the
+        configured human reviewer (step 6b). A failed payment never
+        blocks triage; low-risk PRs never get a bounty.
     """
 
     def __init__(self, client, planner, tracer, repo_path,
                  killswitch=None, demo=False, ens_resolver=None,
                  ens_agent_name=None, ens_agent_name_note=None,
-                 identity_map=None, maintainers=None):
+                 identity_map=None, maintainers=None, hedera_bounty=None):
         self.client = client
         self.planner = planner
         self.tracer = tracer
@@ -89,6 +95,7 @@ class GatekeepAgent:
         self.ens_agent_name_note = ens_agent_name_note
         self.identity_map = identity_map
         self.maintainers = maintainers
+        self.hedera_bounty = hedera_bounty
         # TestResult of a run killed while tests were executing (kept so
         # the killed result + trace still show what the tests were doing).
         self._killed_test_result = None
@@ -375,6 +382,46 @@ class GatekeepAgent:
             decision=decision,
         )
 
+        # 6b. Hedera review bounty (part of the escalation, not a new
+        # pipeline step). Only when the PR was escalated AND a bounty
+        # is configured. The bounty pays the *reviewer* (a configured
+        # human), never the PR author, and never causes an
+        # auto-approval. A failed payment never blocks triage: the
+        # result is recorded and the escalation stands as-is.
+        bounty_result = None
+        if self.hedera_bounty is not None and decision == "needs-human":
+            self._check_kill()
+            try:
+                spent_today = 0
+                if self.tracer is not None:
+                    spent_today = spent_today_from_traces(
+                        self.tracer.trace_dir)
+                bounty_result = self.hedera_bounty.attempt(
+                    pr.number, spent_today_tinybars=spent_today)
+            except Exception as exc:  # payment must never kill triage
+                self._trace(
+                    "pay_bounty", tool="hedera.HederaBounty.attempt",
+                    input_summary=f"PR #{pr.number} escalated",
+                    output_summary=f"error: {exc}",
+                    decision="failed",
+                )
+            else:
+                if bounty_result.status == "paid":
+                    summary = (
+                        f"bounty_paid_tinybars={bounty_result.amount_tinybars} "
+                        f"tx={bounty_result.tx_hash or 'none'}"
+                    )
+                else:
+                    summary = (
+                        f"{bounty_result.status}: {bounty_result.note}"
+                    )
+                self._trace(
+                    "pay_bounty", tool="hedera.HederaBounty.attempt",
+                    input_summary=f"PR #{pr.number} escalated",
+                    output_summary=summary,
+                    decision=bounty_result.status,
+                )
+
         # 7. policy gate on the actions we are about to take
         self._check_kill()
         comment_verdict = check_action("post_comment")
@@ -416,6 +463,7 @@ class GatekeepAgent:
             escalated=escalated,
             decision=decision,
             identity=identity_report,
+            bounty=bounty_result,
         )
         result.review_comment = build_review_comment(result)
 
