@@ -6,6 +6,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
+COPY traces ./traces
 RUN pip install --no-cache-dir -e .
 EXPOSE 8765
 CMD ["sh", "-c", "python -m gatekeep serve --host 0.0.0.0 --port ${PORT:-8765}"]
